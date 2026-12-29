@@ -183,6 +183,24 @@ class TestJourneyService(unittest.TestCase):
         self.assertNotIn("flight_cancelled", self.saved()[0][1])
         self.assertFalse(self.service.update_flight_status(self.customer, "F1", "Scheduled")["success"])
 
+    # #54
+    def test_admin_add_edit_remove_and_permissions(self):
+        self.assertFalse(self.service.add_flight(self.customer, flight("F2"))["success"])
+        result = self.service.add_flight(self.admin, flight("F2"))
+        self.assertEqual(result["flight"]["seats_available"], 100)
+        self.assertTrue(self.service.edit_flight(self.admin, "F2", seat_capacity=120)["success"])
+        self.assertEqual(self.saved()[1][1]["seats_available"], 120)
+        self.assertTrue(self.service.remove_flight(self.admin, "F2")["success"])
+        self.assertFalse(self.service.remove_flight(self.admin, "F1")["success"])
+
+    def test_admin_validation(self):
+        for invalid in [flight("F2", origin="X"), flight("F2", destination="BHX"),
+                        flight("F2", arrival_time=NOW.isoformat()), flight("F2", capacity=0)]:
+            self.assertFalse(self.service.add_flight(self.admin, invalid)["success"])
+        self.assertFalse(self.service.add_flight(self.admin, flight())["success"])
+        self.assertFalse(self.service.edit_flight(self.admin, "F1", seat_capacity=1)["success"])
+        self.assertFalse(self.service.edit_flight(self.admin, "F1", destination="JFK")["success"])
+
 
 if __name__ == "__main__":
     unittest.main()

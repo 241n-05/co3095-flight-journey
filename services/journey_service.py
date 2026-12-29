@@ -314,3 +314,79 @@ class JourneyService:
                     flagged.append(booking["booking_reference"])
         self._save(bookings, flights, original)
         return {"flight": flight, "flagged_bookings": flagged, "compensation_flag": delay_minutes > 180}
+
+    # Sprint 3, issue #54
+    @staticmethod
+    def _validate_flight(flight):
+        for field in ("flight_id", "origin", "destination"):
+            value = flight[field]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field} is required.")
+        for field in ("origin", "destination"):
+            if not re.fullmatch(r"[A-Z]{3}", flight[field]):
+                raise ValueError("Airports must use three-letter uppercase codes.")
+        if flight["origin"] == flight["destination"]:
+            raise ValueError("Origin and destination must be different.")
+        departure = time_value(flight["departure_time"])
+        arrival = time_value(flight["arrival_time"])
+        if arrival <= departure:
+            raise ValueError("Arrival must be after departure.")
+        flight["departure_time"] = departure.isoformat()
+        flight["arrival_time"] = arrival.isoformat()
+        capacity = flight["seat_capacity"]
+        if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity <= 0:
+            raise ValueError("Capacity must be a positive whole number.")
+        money(flight["price"])
+        if "is_international" in flight and flight["is_international"] is not None and not isinstance(flight["is_international"], bool):
+            raise ValueError("International flag must be true or false.")
+
+    @result_method
+    def add_flight(self, actor, flight):
+        self._admin(actor)
+        flights = self._read(self.flights_path)
+        new = dict(flight)
+        if not new.keys() <= {field.name for field in fields(Flight)}:
+            raise ValueError("Unknown flight fields.")
+        self._validate_flight(new)
+        if any(f.get("flight_id") == new["flight_id"] for f in flights):
+            raise ValueError("Flight ID already exists.")
+        new.update(seats_available=new["seat_capacity"], status="Scheduled", delay_minutes=0)
+        flights.append(new)
+        self._write(self.flights_path, flights)
+        return {"flight": new}
+
+    @result_method
+    def edit_flight(self, actor, flight_id, **changes):
+        self._admin(actor)
+        allowed = {"origin", "destination", "departure_time", "arrival_time", "price",
+                   "seat_capacity", "travel_class", "airline", "stops", "is_international", "gate"}
+        if not changes or not changes.keys() <= allowed:
+            raise ValueError("Invalid flight fields.")
+        flights = self._read(self.flights_path)
+        bookings = self._read(self.bookings_path)
+        flight = self._flight(flights, flight_id)
+        booked = flight["seat_capacity"] - flight["seats_available"]
+        updated = {**flight, **changes}
+        self._validate_flight(updated)
+        if booked > updated["seat_capacity"] + updated["seat_capacity"] // 20:
+            raise ValueError("New capacity is below the reserved seats.")
+        if booked and any(updated[k] != flight[k] for k in ("origin", "destination")):
+            raise ValueError("Cannot change the route when seats are reserved.")
+        updated["seats_available"] = updated["seat_capacity"] - booked
+        flight.update(updated)
+        original = self._read(self.bookings_path)
+        promoted = self._promote(bookings, flight, clock(None))
+        self._save(bookings, flights, original)
+        return {"flight": flight, "promoted": promoted}
+
+    @result_method
+    def remove_flight(self, actor, flight_id):
+        self._admin(actor)
+        flights = self._read(self.flights_path)
+        booking = self._read(self.bookings_path)
+        flight = self._flight(flights, flight_id)
+        if any(b.get("flight_id") == flight_id for b in booking):
+            raise ValueError("Flights with bookings cannot be removed.")
+        flights.remove(flight)
+        self._write(self.flights_path, flights)
+        return {"flight_id": flight_id}

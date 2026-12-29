@@ -64,6 +64,14 @@ class FlightJourneyCLI:
             print(result["error"])
         return result
 
+    def change_flight(self, booking_reference, user_id, new_flight_id):
+        result = BookingService().change_flight(booking_reference, user_id, new_flight_id)
+        if result["success"]:
+            print(f'Flight changed. Amount due: £{result["amount_due"]:.2f}')
+        else:
+            print(result["error"])
+        return result
+
     def exit_application(self):
         """Exit application."""
         self.running = False

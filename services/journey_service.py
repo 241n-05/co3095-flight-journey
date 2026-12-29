@@ -191,3 +191,42 @@ class JourneyService:
         promoted = self._promote(bookings, flight, now)
         self._save(bookings, flights, original)
         return {"booking": booking, "refund": float(refund), "promoted": promoted}
+
+    # Sprint 1, issue #19
+    @result_method
+    def change_flight(self, booking_reference, user_id, new_flight_id, now=None):
+        now = clock(now)
+        bookings = self._read(self.bookings_path)
+        original = self._read(self.bookings_path)
+        flights = self._read(self.flights_path)
+        booking = self._booking(bookings, booking_reference, user_id)
+        old = self._flight(flights, booking["flight_id"])
+        new = self._flight(flights, new_flight_id)
+        if booking["status"] not in {"Pending", "Confirmed"} or booking.get("checked_in"):
+            raise ValueError("Only active bookings that have not checked in can be changed.")
+        if old["flight_id"] == new["flight_id"]:
+            raise ValueError("Choose a different flight.")
+        if time_value(old["departure_time"]) - now <= timedelta(hours=2):
+            raise ValueError("Flight changes close 2 hours before departure.")
+        if self._status(new, now) in {"Cancelled", "Departed"} or time_value(new["departure_time"]) - now <= timedelta(hours=2):
+            raise ValueError("The new flight is not available for changes.")
+        if (old["origin"], old["destination"]) != (new["origin"], new["destination"]):
+            raise ValueError("The new flight must be on the same route.")
+        count = passenger_count(booking)
+        if new["seats_available"] < count:
+            raise ValueError("The new flight does not have enough seats.")
+        fee = money(CHANGE_FEES[self._fare(booking)] * count)
+        difference = max(Decimal(0), (money(new["price"]) - money(old["price"])) * count)
+        cost = fee + difference
+        total = money(booking["total_price"]) + cost
+        new["seats_available"] -= count
+        self._release(old, count)
+        booking.update(flight_id=new_flight_id, total_price=float(total), checked_in=False)
+        booking.pop("seats", None)
+        for passenger in booking["passengers"]:
+            if isinstance(passenger, dict):
+                passenger.pop("seat", None)
+        promoted = self._promote(bookings, old, now)
+        self._save(bookings, flights, original)
+        return {"booking": booking, "change_fee": float(fee), "fare_difference": float(difference),
+                "amount_due": float(cost), "promoted": promoted}

@@ -84,6 +84,39 @@ class TestJourneyService(unittest.TestCase):
         self.assertFalse(self.service.cancel_booking("B1", "U1", NOW)["success"])
         self.assertEqual(self.saved()[0][0]["status"], "Confirmed")
 
+    # #19
+    def test_change_route_fare_fee_and_seats(self):
+        self.seed([booking(fare="standard")], [flight(), flight("F2", price=260)])
+        result = self.service.change_flight("B1", "U1", "F2", NOW)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["change_fee"], 50)
+        self.assertEqual(result["fare_difference"], 60)
+        self.assertEqual(result["amount_due"], 110)
+        bookings, flights = self.saved()
+        self.assertEqual(bookings[0]["flight_id"], "F2")
+        self.assertEqual(bookings[0]["total_price"], 310)
+        self.assertEqual([f["seats_available"] for f in flights], [91, 89])
+        self.assertNotIn("seat", bookings[0]["passengers"][0])
+
+    def test_change_fees_and_cheaper_flight(self):
+        for fare, fee in [("basic", 100), ("standard", 50), ("flexible", 0)]:
+            self.seed([booking(fare=fare)], [flight(), flight("F2", price=100)])
+            result = self.service.change_flight("B1", "U1", "F2", NOW)
+            self.assertEqual(result["amount_due"], fee)
+
+    def test_change_invalid_route_cutoff_and_capacity(self):
+        for old, new in [
+            (flight(), flight("F2", destination="JFK")),
+            (flight(hours=2), flight("F2")),
+            (flight(), flight("F2", available=0)),
+            (flight(), flight("F2", status="Cancelled")),
+        ]:
+            with self.subTest(old=old, new=new):
+                self.seed([booking()], [old, new])
+                initial = self.saved()
+                self.assertFalse(self.service.change_flight("B1", "U1", "F2", NOW)["success"])
+                self.assertEqual(self.saved(), initial)
+
 
 if __name__ == "__main__":
     unittest.main()

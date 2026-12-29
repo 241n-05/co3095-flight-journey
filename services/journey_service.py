@@ -230,3 +230,29 @@ class JourneyService:
         self._save(bookings, flights, original)
         return {"booking": booking, "change_fee": float(fee), "fare_difference": float(difference),
                 "amount_due": float(cost), "promoted": promoted}
+
+    # Sprint 2, issue #39
+    @result_method
+    def check_in(self, booking_reference, user_id, now=None):
+        now = clock(now)
+        bookings = self._read(self.bookings_path)
+        booking = self._booking(bookings, booking_reference, user_id)
+        flight = self._flight(self._read(self.flights_path), booking["flight_id"])
+        if booking["status"] != "Confirmed" or booking.get("checked_in"):
+            raise ValueError("Only confirmed bookings can check in.")
+        if self._status(flight, now) in {"Cancelled", "Departed"}:
+            raise ValueError("The flight is not available for check-in.")
+        international = flight.get("is_international")
+        if not isinstance(international, bool):
+            raise ValueError("The flight must specify whether it is international.")
+        remaining = time_value(flight["departure_time"]) - now
+        closing = timedelta(hours=2 if international else 1)
+        if not closing < remaining <= timedelta(hours=24):
+            raise ValueError("Check-in is outside the allowed window.")
+        passenger_count(booking)
+        if international and any(not isinstance(p, dict) or not isinstance(p.get("passport_number"), str)
+                                 or not p["passport_number"].strip() for p in booking["passengers"]):
+            raise ValueError("A passport is required for every passenger on international flights.")
+        booking.update(checked_in=True, checked_in_at=now.isoformat())
+        self._write(self.bookings_path, bookings)
+        return {"booking": booking}

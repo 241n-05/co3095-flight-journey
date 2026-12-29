@@ -117,6 +117,34 @@ class TestJourneyService(unittest.TestCase):
                 self.assertFalse(self.service.change_flight("B1", "U1", "F2", NOW)["success"])
                 self.assertEqual(self.saved(), initial)
 
+    # #39
+    def test_international_and_domestic_checkin_windows(self):
+        for international, hours, expected in [
+            (True, 25, False), (True, 24, True), (True, 2, False),
+            (True, 2.1, True), (True, 1.9, False),
+            (False, 1.1, True), (False, 1, False), (False, 0.9, False),
+        ]:
+            with self.subTest(international=international, hours=hours):
+                self.seed([booking()], [flight(hours=hours, is_international=international)])
+                result = self.service.check_in("B1", "U1", NOW)
+                self.assertEqual(result["success"], expected, result)
+                self.assertEqual(self.saved()[0][0].get("checked_in", False), expected)
+
+    def test_checkin_requires_confirmed_and_passport(self):
+        without = booking(passengers=[{"first_name": "A", "last_name": "B"}])
+        self.seed([without], [flight(hours=12)])
+        self.assertFalse(self.service.check_in("B1", "U1", NOW)["success"])
+        self.seed([without], [flight(hours=12, is_international=False)])
+        self.assertTrue(self.service.check_in("B1", "U1", NOW)["success"])
+        self.seed([booking(status="Pending")], [flight(hours=12)])
+        self.assertFalse(self.service.check_in("B1", "U1", NOW)["success"])
+
+    def test_checkin_rejects_cancelled_and_wrong_user(self):
+        self.seed([booking()], [flight(hours=12, status="Cancelled")])
+        self.assertFalse(self.service.check_in("B1", "U1", NOW)["success"])
+        self.seed([booking()], [flight(hours=12)])
+        self.assertFalse(self.service.check_in("B1", "U2", NOW)["success"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -72,6 +72,11 @@ class FlightJourneyCLI:
             print(result["error"])
         return result
 
+    def check_in(self, booking_reference, user_id):
+        result = BookingService().check_in(booking_reference, user_id)
+        print("Check-in successful." if result["success"] else result["error"])
+        return result
+
     def exit_application(self):
         """Exit application."""
         self.running = False

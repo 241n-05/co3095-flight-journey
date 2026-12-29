@@ -1,5 +1,11 @@
 from dataclasses import dataclass
 
+TIER_THRESHOLDS = {
+    "Bronze": 0,
+    "Silver": 1000,
+    "Gold": 5000,
+}
+
 
 @dataclass
 class LoyaltyAccount:
@@ -9,13 +15,20 @@ class LoyaltyAccount:
     tier: str = "Bronze"
 
     def add_points(self, points: int) -> None:
-        """Add points to the loyalty account."""
-        pass
+        """This helps to add points to the loyalty account."""
+        if isinstance(points, bool) or not isinstance(points, int) or points < 0:
+            raise ValueError("Points must be a non-negative whole number.")
+        self.points += points
+        self.tier = self.calculate_tier()
 
     def redeem_points(self, points: int) -> bool:
-        """Redeem points from the loyalty account."""
+        """This is to redeem points from the loyalty account."""
         pass
 
     def calculate_tier(self) -> str:
-        """Determine the loyalty tier based on points."""
-        pass
+        """This is to determine the loyalty tier based on points."""
+        if self.points >= TIER_THRESHOLDS["Gold"]:
+            return "Gold"
+        if self.points >= TIER_THRESHOLDS["Silver"]:
+            return "Silver"
+        return "Bronze"

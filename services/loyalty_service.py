@@ -1,11 +1,13 @@
 import json
+import math
 import os
 from dataclasses import asdict
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
 from models.booking import Booking
 from models.flight import Flight
-from models.loyalty import LoyaltyAccount
+from models.loyalty import LoyaltyAccount, MIN_REDEEM_BALANCE
 
 FARE_CLASS_BASE_POINTS = {
     "economy": 100,
@@ -19,6 +21,8 @@ TIER_MULTIPLIERS = {
     "Silver": 1.2,
     "Gold": 1.5,
 }
+
+POINTS_PER_POUND = 100
 
 EARNING_STATUSES = {"confirmed", "completed"}
 CANCELLED_STATUSES = {"cancelled", "canceled"}
@@ -48,6 +52,19 @@ class LoyaltyService:
             awarded = record.get("awarded_bookings", [])
             if not isinstance(awarded, list):
                 raise ValueError("Loyalty store contains an invalid account.")
+            redeemed = record.get("redeemed_bookings", {})
+            if not isinstance(redeemed, dict):
+                raise ValueError("Loyalty store contains an invalid account.")
+            for ref, entry in redeemed.items():
+                if (
+                        not isinstance(ref, str)
+                        or not isinstance(entry, dict)
+                        or isinstance(entry.get("points"), bool)
+                        or not isinstance(entry.get("points"), int)
+                        or entry.get("points") <= 0
+                        or not isinstance(entry.get("refunded", False), bool)
+                ):
+                    raise ValueError("Loyalty store contains an invalid account.")
 
         return data
 
@@ -172,6 +189,7 @@ class LoyaltyService:
         )
         record = asdict(account)
         record["awarded_bookings"] = []
+        record["redeemed_bookings"] = {}
         accounts.append(record)
         self._save_accounts(accounts)
 
@@ -307,9 +325,195 @@ class LoyaltyService:
             booking_reference=booking.booking_reference,
         )
 
-    def redeem_points(self, user_id, points):
+    def redeem_points(
+            self,
+            user_id,
+            points,
+            fare_amount: Optional[float] = None,
+            booking_reference: Optional[str] = None,
+    ):
         """redeems loyalty points."""
-        pass
+        cleaned_user_id = self._clean_user_id(user_id)
+        if not cleaned_user_id:
+            return {"success": False, "error": "User ID is required."}
+
+        if isinstance(points, bool) or not isinstance(points, int) or points <= 0:
+            return {"success": False, "error": "Points must be a positive whole number."}
+
+        fare_decimal = None
+        if fare_amount is not None:
+            if (
+                    isinstance(fare_amount, bool)
+                    or not isinstance(fare_amount, (int, float))
+                    or not math.isfinite(fare_amount)
+                    or fare_amount < 0
+            ):
+                return {
+                    "success": False,
+                    "error": "Fare amount must be a valid non-negative number.",
+                }
+            fare_decimal = Decimal(str(fare_amount))
+
+        cleaned_ref = None
+        if booking_reference is not None:
+            cleaned_ref = booking_reference.strip() if isinstance(booking_reference, str) else ""
+            if not cleaned_ref:
+                return {"success": False, "error": "Booking reference cannot be empty."}
+
+        try:
+            accounts = self._load_accounts()
+        except json.JSONDecodeError:
+            return {"success": False, "error": "Loyalty store contains invalid JSON."}
+        except ValueError as err:
+            return {"success": False, "error": str(err)}
+
+        record = self._find_record(accounts, cleaned_user_id)
+        if record is None:
+            return {"success": False, "error": "Loyalty account not found."}
+
+        redeemed_bookings = record.setdefault("redeemed_bookings", {})
+        if (
+                cleaned_ref is not None
+                and cleaned_ref in redeemed_bookings
+                and not redeemed_bookings[cleaned_ref].get("refunded", False)
+        ):
+            return {
+                "success": False,
+                "error": "Loyalty points have already been redeemed for this booking.",
+            }
+
+        account = self._record_to_account(record)
+        if account.points < MIN_REDEEM_BALANCE:
+            return {
+                "success": False,
+                "error": f"Minimum balance of {MIN_REDEEM_BALANCE} points is required to redeem.",
+            }
+
+        if points > account.points:
+            return {"success": False, "error": "Insufficient loyalty points balance."}
+
+        discount_decimal = Decimal(points) / Decimal(POINTS_PER_POUND)
+        if fare_decimal is not None and discount_decimal > fare_decimal:
+            return {
+                "success": False,
+                "error": (
+                    f"Discount (£{discount_decimal:.2f}) cannot exceed the fare "
+                    f"(£{fare_decimal:.2f})."
+                ),
+            }
+
+        discount_amount = float(
+            discount_decimal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        )
+        final_fare = None
+        if fare_decimal is not None:
+            final_fare = float(
+                (fare_decimal - discount_decimal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            )
+
+        previous_tier = account.tier
+        account.redeem_points(points)
+        record["points"] = account.points
+        record["tier"] = account.tier
+        if cleaned_ref is not None:
+            redeemed_bookings[cleaned_ref] = {
+                "points": points,
+                "discount_amount": discount_amount,
+                "refunded": False,
+            }
+        self._save_accounts(accounts)
+
+        return {
+            "success": True,
+            "points_redeemed": points,
+            "discount_amount": discount_amount,
+            "final_fare": final_fare,
+            "previous_tier": previous_tier,
+            "account": self._public_account(account),
+        }
+
+    def redeem_booking_points(self, booking: Booking, points: int) -> dict:
+        """This redeems loyalty points against an existing Booking's total price."""
+        cleaned_status = booking.status.strip().lower() if isinstance(booking.status, str) else ""
+        if cleaned_status in CANCELLED_STATUSES:
+            return {
+                "success": False,
+                "error": "Cannot redeem points on a cancelled booking.",
+            }
+
+        return self.redeem_points(
+            user_id=booking.user_id,
+            points=points,
+            fare_amount=booking.total_price,
+            booking_reference=booking.booking_reference,
+        )
+
+    def refund_points(self, user_id: str, booking_reference: str) -> dict:
+        """This refunds loyalty points that were redeemed against a booking."""
+        cleaned_user_id = self._clean_user_id(user_id)
+        if not cleaned_user_id:
+            return {"success": False, "error": "User ID is required."}
+
+        cleaned_ref = booking_reference.strip() if isinstance(booking_reference, str) else ""
+        if not cleaned_ref:
+            return {"success": False, "error": "Booking reference is required."}
+
+        try:
+            accounts = self._load_accounts()
+        except json.JSONDecodeError:
+            return {"success": False, "error": "Loyalty store contains invalid JSON."}
+        except ValueError as err:
+            return {"success": False, "error": str(err)}
+
+        record = self._find_record(accounts, cleaned_user_id)
+        if record is None:
+            return {"success": False, "error": "Loyalty account not found."}
+
+        redeemed_bookings = record.setdefault("redeemed_bookings", {})
+        entry = redeemed_bookings.get(cleaned_ref)
+        if entry is None:
+            return {
+                "success": False,
+                "error": "No redeemed points found for this booking.",
+            }
+
+        if entry.get("refunded", False):
+            return {
+                "success": False,
+                "error": "Points for this booking have already been refunded.",
+            }
+
+        points_to_refund = entry["points"]
+        account = self._record_to_account(record)
+        previous_tier = account.tier
+        account.add_points(points_to_refund)
+        record["points"] = account.points
+        record["tier"] = account.tier
+        entry["refunded"] = True
+        self._save_accounts(accounts)
+
+        return {
+            "success": True,
+            "booking_reference": cleaned_ref,
+            "points_refunded": points_to_refund,
+            "previous_tier": previous_tier,
+            "tier_upgraded": account.tier != previous_tier,
+            "account": self._public_account(account),
+        }
+
+    def refund_booking_points(self, booking: Booking) -> dict:
+        """This refunds redeemed loyalty points when a Booking is cancelled."""
+        cleaned_status = booking.status.strip().lower() if isinstance(booking.status, str) else ""
+        if cleaned_status not in CANCELLED_STATUSES:
+            return {
+                "success": False,
+                "error": "Points can only be refunded for cancelled bookings.",
+            }
+
+        return self.refund_points(
+            user_id=booking.user_id,
+            booking_reference=booking.booking_reference,
+        )
 
     def get_account(self, user_id):
         """It's going to retrieve a user's loyalty account."""

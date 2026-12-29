@@ -6,6 +6,8 @@ TIER_THRESHOLDS = {
     "Gold": 5000,
 }
 
+MIN_REDEEM_BALANCE = 500
+
 
 @dataclass
 class LoyaltyAccount:
@@ -23,7 +25,13 @@ class LoyaltyAccount:
 
     def redeem_points(self, points: int) -> bool:
         """This is to redeem points from the loyalty account."""
-        pass
+        if isinstance(points, bool) or not isinstance(points, int) or points <= 0:
+            return False
+        if self.points < MIN_REDEEM_BALANCE or points > self.points:
+            return False
+        self.points -= points
+        self.tier = self.calculate_tier()
+        return True
 
     def calculate_tier(self) -> str:
         """This is to determine the loyalty tier based on points."""

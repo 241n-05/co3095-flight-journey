@@ -201,6 +201,35 @@ class TestJourneyService(unittest.TestCase):
         self.assertFalse(self.service.edit_flight(self.admin, "F1", seat_capacity=1)["success"])
         self.assertFalse(self.service.edit_flight(self.admin, "F1", destination="JFK")["success"])
 
+    # #55
+    def test_overbooking_limit_and_waitlist_fifo(self):
+        self.seed([], [flight(capacity=100, available=0)])
+        for number in range(1, 8):
+            result = self.service.reserve_or_waitlist(booking(f"B{number}"), NOW)
+            self.assertEqual(result["booking"]["status"], "Pending" if number <= 5 else "Waitlisted")
+        bookings, flights = self.saved()
+        self.assertEqual(flights[0]["seats_available"], -5)
+        self.assertFalse(self.service.reserve_or_waitlist(booking("B1"), NOW)["success"])
+        for number in range(1, 6):
+            self.assertTrue(self.service.cancel_booking(f"B{number}", "U1", NOW)["success"])
+        self.assertEqual(self.saved()[0][5]["status"], "Waitlisted")
+        bookings, flights = self.saved()
+        flights[0]["seats_available"] = 1
+        self.seed(bookings, flights)
+        self.assertEqual(self.service.promote_waitlist("F1", NOW)["promoted"], ["B6"])
+        self.assertEqual(self.saved()[0][6]["status"], "Waitlisted")
+
+    def test_cancellation_promotes_next_person_and_preserves_party(self):
+        first = booking("B2", status="Waitlisted", passengers=[{}, {}])
+        second = booking("B3", status="Waitlisted")
+        self.seed([booking(), first, second], [flight(available=0)])
+        self.assertEqual(self.service.cancel_booking("B1", "U1", NOW)["promoted"], [])
+        bookings, flights = self.saved()
+        flights[0]["seats_available"] = 2
+        self.seed(bookings, flights)
+        self.assertEqual(self.service.promote_waitlist("F1", NOW)["promoted"], ["B2"])
+        self.assertEqual(self.saved()[0][2]["status"], "Waitlisted")
+
 
 if __name__ == "__main__":
     unittest.main()

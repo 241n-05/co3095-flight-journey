@@ -390,3 +390,46 @@ class JourneyService:
         flights.remove(flight)
         self._write(self.flights_path, flights)
         return {"flight_id": flight_id}
+
+    # Sprint 3, issue #55
+    @result_method
+    def reserve_or_waitlist(self, booking, now=None):
+        """Allocation hook for booking creation. Call once with a new record."""
+        now = clock(now)
+        bookings = self._read(self.bookings_path)
+        original = self._read(self.bookings_path)
+        flights = self._read(self.flights_path)
+        new = dict(booking)
+        reference = new["booking_reference"]
+        if not isinstance(reference, str) or not reference.strip() or not new.get("user_id"):
+            raise ValueError("Booking reference and user ID are required.")
+        if any(b.get("booking_reference") == reference for b in bookings):
+            raise ValueError("Booking reference already exists.")
+        flight = self._flight(flights, new["flight_id"])
+        if self._status(flight, now) in {"Cancelled", "Departed"}:
+            raise ValueError("The flight is not available.")
+        count = passenger_count(new)
+        if count > flight["seat_capacity"]:
+            raise ValueError("Passenger party exceeds flight capacity.")
+        money(new["total_price"])
+        waiting = any(b.get("flight_id") == flight["flight_id"] and b.get("status") == "Waitlisted" for b in bookings)
+        limit = flight["seat_capacity"] // 20
+        if not waiting and flight["seats_available"] + limit >= count:
+            flight["seats_available"] -= count
+            new["status"] = "Pending"
+        else:
+            new["status"] = "Waitlisted"
+        new["checked_in"] = False
+        bookings.append(new)
+        self._save(bookings, flights, original)
+        return {"booking": new}
+
+    @result_method
+    def promote_waitlist(self, flight_id, now=None):
+        bookings = self._read(self.bookings_path)
+        original = self._read(self.bookings_path)
+        flights = self._read(self.flights_path)
+        flight = self._flight(flights, flight_id)
+        promoted = self._promote(bookings, flight, clock(now))
+        self._save(bookings, flights, original)
+        return {"promoted": promoted}

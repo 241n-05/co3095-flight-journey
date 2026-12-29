@@ -1,4 +1,5 @@
 from services.booking_service import BookingService
+from services.flight_service import FlightService
 
 
 class FlightJourneyCLI:
@@ -55,9 +56,13 @@ class FlightJourneyCLI:
                     f'Status: {booking["status"]}'
                 )
 
-    def cancel_booking(self):
-        """Display booking cancellation interface."""
-        pass
+    def cancel_booking(self, booking_reference, user_id):
+        result = BookingService().cancel_booking(booking_reference, user_id)
+        if result["success"]:
+            print(f'Booking cancelled. Refund: £{result["refund"]:.2f}')
+        else:
+            print(result["error"])
+        return result
 
     def exit_application(self):
         """Exit application."""

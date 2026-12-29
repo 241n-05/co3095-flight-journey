@@ -1,0 +1,193 @@
+"""Booking and flight management using the group's JSON data stores."""
+import json
+import math
+import os
+import re
+import tempfile
+from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+from functools import wraps
+from dataclasses import fields
+from models.flight import Flight
+
+
+CHANGE_FEES = {"flexible": 0, "standard": 50, "basic": 100}
+BOARDING_GROUPS = {"first": 1, "business": 2, "premium economy": 3, "economy": 4}
+RESERVED = {"Pending", "Confirmed", "Checked in"}
+PAID = {"Confirmed", "Checked in"}
+
+
+def result_method(method):
+    """Return errors in the same format as the other services."""
+    @wraps(method)
+    def wrapped(*args, **kwargs):
+        try:
+            return {"success": True, **method(*args, **kwargs)}
+        except (ValueError, TypeError, KeyError, OSError, ArithmeticError) as error:
+            return {"success": False, "error": str(error)}
+    return wrapped
+
+
+def money(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError("Price must be a non-negative number.")
+    return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def time_value(value):
+    if isinstance(value, datetime):
+        result = value
+    else:
+        result = datetime.fromisoformat(value)
+    if result.tzinfo is not None:
+        raise ValueError("Use the same timezone-free clock as the flight store.")
+    return result
+
+
+def clock(now):
+    return time_value(now) if now is not None else datetime.now()
+
+
+def passenger_count(booking):
+    passengers = booking["passengers"]
+    if not isinstance(passengers, list) or not passengers:
+        raise ValueError("Booking must have at least one passenger.")
+    return len(passengers)
+
+
+class JourneyService:
+    """Manage booking changes, check-in, flight operations and reports."""
+
+    def __init__(self, bookings_path="data/bookings.json", flights_path="data/flights.json"):
+        self.bookings_path = bookings_path
+        self.flights_path = flights_path
+
+    @staticmethod
+    def _read(path):
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8") as file:
+            records = json.load(file)
+        if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
+            raise ValueError("Invalid JSON store.")
+        return records
+
+    @staticmethod
+    def _write(path, records):
+        parent = os.path.dirname(path) or "."
+        os.makedirs(parent, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=parent, delete=False) as file:
+            temporary = file.name
+            try:
+                json.dump(records, file, indent=2, allow_nan=False)
+            except Exception:
+                os.unlink(temporary)
+                raise
+        try:
+            os.replace(temporary, path)
+        except OSError:
+            os.unlink(temporary)
+            raise
+
+    def _save(self, bookings, flights, original_bookings):
+        """Write both stores; roll back bookings if the flight write fails."""
+        self._write(self.bookings_path, bookings)
+        try:
+            self._write(self.flights_path, flights)
+        except OSError:
+            self._write(self.bookings_path, original_bookings)
+            raise
+
+    @staticmethod
+    def _find(records, key, value):
+        for record in records:
+            if record.get(key) == value:
+                return record
+        raise ValueError(f"{key.replace('_', ' ').capitalize()} not found.")
+
+    def _booking(self, bookings, reference, user_id):
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("User ID is required.")
+        booking = self._find(bookings, "booking_reference", reference)
+        if booking.get("user_id") != user_id:
+            raise ValueError("Booking not found for this user.")
+        return booking
+
+    def _flight(self, flights, flight_id):
+        return self._find(flights, "flight_id", flight_id)
+
+    @staticmethod
+    def _departure(flight):
+        return time_value(flight["departure_time"]) + timedelta(minutes=flight.get("delay_minutes", 0))
+
+    @classmethod
+    def _status(cls, flight, now):
+        if flight.get("status") == "Cancelled":
+            return "Cancelled"
+        if flight.get("status") == "Departed" or now >= cls._departure(flight):
+            return "Departed"
+        if flight.get("delay_minutes", 0) > 0 or flight.get("status") == "Delayed":
+            return "Delayed"
+        return "Scheduled"
+
+    @staticmethod
+    def _admin(actor):
+        if getattr(actor, "role", None) != "admin":
+            raise ValueError("Admin access is required.")
+
+    @staticmethod
+    def _fare(booking):
+        fare = booking.get("fare_type", "basic")
+        if not isinstance(fare, str) or fare.lower() not in CHANGE_FEES:
+            raise ValueError("Invalid fare type.")
+        return fare.lower()
+
+    @staticmethod
+    def _release(flight, count):
+        flight["seats_available"] = min(flight["seat_capacity"], flight["seats_available"] + count)
+
+    @staticmethod
+    def _promote(bookings, flight, now):
+        """Promote in FIFO order, without skipping a party that will not fit."""
+        if JourneyService._status(flight, now) in {"Cancelled", "Departed"}:
+            return []
+        promoted = []
+        for booking in bookings:
+            if booking.get("flight_id") != flight["flight_id"] or booking.get("status") != "Waitlisted":
+                continue
+            count = passenger_count(booking)
+            if flight["seats_available"] < count:
+                break
+            flight["seats_available"] -= count
+            booking["status"] = "Pending"
+            promoted.append(booking["booking_reference"])
+        return promoted
+
+    # Sprint 1, issue #18
+    @result_method
+    def cancel_booking(self, booking_reference, user_id, now=None):
+        now = clock(now)
+        bookings = self._read(self.bookings_path)
+        original = self._read(self.bookings_path)
+        flights = self._read(self.flights_path)
+        booking = self._booking(bookings, booking_reference, user_id)
+        flight = self._flight(flights, booking["flight_id"])
+        if booking["status"] not in RESERVED:
+            raise ValueError("Only an active booking can be cancelled.")
+        remaining = time_value(flight["departure_time"]) - now
+        if remaining <= timedelta(0):
+            raise ValueError("The flight has already departed.")
+        fare = self._fare(booking)
+        total = money(booking["total_price"])
+        paid = booking["status"] in PAID
+        rate = Decimal(0)
+        if paid and fare == "flexible" and remaining > timedelta(hours=24):
+            rate = Decimal(1)
+        elif paid and fare == "standard" and remaining > timedelta(days=7):
+            rate = Decimal("0.5")
+        refund = (total * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        self._release(flight, passenger_count(booking))
+        booking.update(status="Cancelled", refund_amount=float(refund), was_paid=paid, checked_in=False)
+        promoted = self._promote(bookings, flight, now)
+        self._save(bookings, flights, original)
+        return {"booking": booking, "refund": float(refund), "promoted": promoted}

@@ -3,13 +3,15 @@ import os
 from datetime import datetime
 
 from services.flight_service import FlightService
+from services.journey_service import JourneyService
 
 
-class BookingService:
+class BookingService(JourneyService):
     """Handle flight bookings."""
 
     def __init__(self, store_path="data/bookings.json",
                  flights_path="data/flights.json"):
+        super().__init__(bookings_path=store_path, flights_path=flights_path)
         self.store_path = store_path
         self.flight_service = FlightService(flights_path)
 
@@ -71,6 +73,3 @@ class BookingService:
             "message": "You have no bookings." if not upcoming and not past else "",
         }
 
-    def cancel_booking(self, booking_reference):
-        """Cancel an existing booking."""
-        pass

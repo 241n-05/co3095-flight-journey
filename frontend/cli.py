@@ -97,6 +97,15 @@ class FlightJourneyCLI:
             print(result["error"])
         return result
 
+    def revenue_report(self, actor, group_by="flight", start_date=None, end_date=None):
+        result = FlightService().revenue_report(actor, group_by, start_date, end_date)
+        if result["success"]:
+            for report in result["reports"]:
+                print(f'{report["key"]}: £{report["revenue"]:.2f} | Load factor {report["load_factor"]:.2f}%')
+        else:
+            print(result["error"])
+        return result
+
     def exit_application(self):
         """Exit application."""
         self.running = False

@@ -230,6 +230,31 @@ class TestJourneyService(unittest.TestCase):
         self.assertEqual(self.service.promote_waitlist("F1", NOW)["promoted"], ["B2"])
         self.assertEqual(self.saved()[0][2]["status"], "Waitlisted")
 
+    # #56
+    def test_reports_by_flight_route_and_date(self):
+        self.seed([booking(), booking("B2", "F2", total_price=300),
+                   booking("B3", status="Waitlisted"), booking("B4", status="Pending"),
+                   booking("B5", status="Cancelled", was_paid=True, refund_amount=100)],
+                  [flight(hours=24, capacity=10), flight("F2", hours=48, capacity=20)])
+        flights = self.service.revenue_report(self.admin)["reports"]
+        self.assertEqual(flights[0]["revenue"], 300)
+        self.assertEqual(flights[0]["load_factor"], 20)
+        self.assertEqual(flights[1]["load_factor"], 5)
+        route = self.service.revenue_report(self.admin, "route")["reports"][0]
+        self.assertEqual(route["revenue"], 600)
+        self.assertEqual(route["load_factor"], 10)
+        filtered = self.service.revenue_report(self.admin, "flight", "2027-01-12", "2027-01-12")
+        self.assertEqual([r["key"] for r in filtered["reports"]], ["F2"])
+        self.assertFalse(self.service.revenue_report(self.customer)["success"])
+        self.assertFalse(self.service.revenue_report(self.admin, "route", "2027-01-12", "2027-01-11")["success"])
+
+    def test_existing_services_can_call_new_methods(self):
+        booking_service = BookingService(self.bookings_path, self.flights_path)
+        flight_service = FlightService(self.flights_path, self.bookings_path)
+        self.assertTrue(booking_service.cancel_booking("B1", "U1", NOW)["success"])
+        self.assertTrue(flight_service.flight_status("F1", NOW)["success"])
+        self.assertEqual(flight_service._load_flights()[0].gate, "A5")
+
 
 if __name__ == "__main__":
     unittest.main()

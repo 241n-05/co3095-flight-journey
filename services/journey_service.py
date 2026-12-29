@@ -433,3 +433,38 @@ class JourneyService:
         promoted = self._promote(bookings, flight, clock(now))
         self._save(bookings, flights, original)
         return {"promoted": promoted}
+
+    # Sprint 3, issue #56
+    @result_method
+    def revenue_report(self, actor, group_by="flight", start_date=None, end_date=None):
+        self._admin(actor)
+        if group_by not in {"flight", "route"}:
+            raise ValueError("Group by flight or route.")
+        start = datetime.strptime(start_date, "%Y-%m-%d").date() if start_date else None
+        end = datetime.strptime(end_date, "%Y-%m-%d").date() if end_date else None
+        if start and end and start > end:
+            raise ValueError("Start date cannot be after end date.")
+        bookings = self._read(self.bookings_path)
+        flights = self._read(self.flights_path)
+        groups = {}
+        for flight in flights:
+            day = time_value(flight["departure_time"]).date()
+            if (start and day < start) or (end and day > end):
+                continue
+            key = flight["flight_id"] if group_by == "flight" else f"{flight['origin']}-{flight['destination']}"
+            group = groups.setdefault(key, {"key": key, "revenue": Decimal(0), "seats_booked": 0, "capacity": 0})
+            group["capacity"] += flight["seat_capacity"]
+            for booking in bookings:
+                if booking.get("flight_id") != flight["flight_id"]:
+                    continue
+                status = booking["status"]
+                if status in RESERVED and flight.get("status") != "Cancelled":
+                    group["seats_booked"] += passenger_count(booking)
+                if status in PAID:
+                    group["revenue"] += money(booking["total_price"])
+                elif status == "Cancelled" and booking.get("was_paid"):
+                    group["revenue"] += max(Decimal(0), money(booking["total_price"]) - money(booking.get("refund_amount", 0)))
+        for group in groups.values():
+            group["revenue"] = float(group["revenue"])
+            group["load_factor"] = round(group["seats_booked"] / group["capacity"] * 100, 2)
+        return {"reports": list(groups.values())}

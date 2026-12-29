@@ -256,3 +256,28 @@ class JourneyService:
         booking.update(checked_in=True, checked_in_at=now.isoformat())
         self._write(self.bookings_path, bookings)
         return {"booking": booking}
+
+    # Sprint 2, issue #40
+    @result_method
+    def boarding_pass(self, booking_reference, user_id):
+        booking = self._booking(self._read(self.bookings_path), booking_reference, user_id)
+        flight = self._flight(self._read(self.flights_path), booking["flight_id"])
+        if not booking.get("checked_in") or booking["status"] not in PAID or flight.get("status") == "Cancelled":
+            raise ValueError("A boarding pass is available only after check-in on an active flight.")
+        cabin = flight.get("travel_class", "Economy")
+        group = BOARDING_GROUPS.get(cabin.lower())
+        if group is None:
+            raise ValueError("Unknown cabin class.")
+        gate = flight.get("gate")
+        if not gate:
+            raise ValueError("The departure gate has not been assigned.")
+        passenger_count(booking)
+        passes = []
+        for passenger in booking["passengers"]:
+            seat = passenger.get("seat") if isinstance(passenger, dict) else None
+            if not seat:
+                raise ValueError("Each passenger must have an assigned seat.")
+            passes.append({"booking_reference": booking_reference, "flight_id": flight["flight_id"],
+                           "passenger": f"{passenger['first_name']} {passenger['last_name']}",
+                           "gate": gate, "seat": seat, "boarding_group": group})
+        return {"boarding_passes": passes}

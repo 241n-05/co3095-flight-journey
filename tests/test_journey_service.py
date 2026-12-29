@@ -145,6 +145,25 @@ class TestJourneyService(unittest.TestCase):
         self.seed([booking()], [flight(hours=12)])
         self.assertFalse(self.service.check_in("B1", "U2", NOW)["success"])
 
+    # #40
+    def test_boarding_pass_checkin_gate_seat_group(self):
+        self.seed([booking()], [flight(hours=12, travel_class="Business")])
+        self.assertFalse(self.service.boarding_pass("B1", "U1")["success"])
+        self.assertTrue(self.service.check_in("B1", "U1", NOW)["success"])
+        ticket = self.service.boarding_pass("B1", "U1")["boarding_passes"][0]
+        self.assertEqual((ticket["gate"], ticket["seat"], ticket["boarding_group"]), ("A5", "10A", 2))
+
+    def test_boarding_groups(self):
+        for cabin, group in [("First", 1), ("Business", 2), ("Premium Economy", 3), ("Economy", 4)]:
+            self.seed([booking(checked_in=True)], [flight(travel_class=cabin)])
+            self.assertEqual(self.service.boarding_pass("B1", "U1")["boarding_passes"][0]["boarding_group"], group)
+
+    def test_boarding_pass_requires_gate_and_seat(self):
+        self.seed([booking(checked_in=True)], [flight(gate="")])
+        self.assertFalse(self.service.boarding_pass("B1", "U1")["success"])
+        self.seed([booking(checked_in=True, passengers=[{"first_name": "A", "last_name": "B"}])], [flight()])
+        self.assertFalse(self.service.boarding_pass("B1", "U1")["success"])
+
 
 if __name__ == "__main__":
     unittest.main()

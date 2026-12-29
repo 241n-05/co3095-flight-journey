@@ -77,6 +77,16 @@ class FlightJourneyCLI:
         print("Check-in successful." if result["success"] else result["error"])
         return result
 
+    def boarding_pass(self, booking_reference, user_id):
+        result = BookingService().boarding_pass(booking_reference, user_id)
+        if result["success"]:
+            for ticket in result["boarding_passes"]:
+                print(f'{ticket["passenger"]} | Flight {ticket["flight_id"]} | '
+                      f'Gate {ticket["gate"]} | Seat {ticket["seat"]} | Group {ticket["boarding_group"]}')
+        else:
+            print(result["error"])
+        return result
+
     def exit_application(self):
         """Exit application."""
         self.running = False

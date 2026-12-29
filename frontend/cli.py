@@ -1,3 +1,6 @@
+from services.booking_service import BookingService
+
+
 class FlightJourneyCLI:
     """Text-based interface for the Flight Journey application."""
 
@@ -28,9 +31,29 @@ class FlightJourneyCLI:
         """Display booking interface."""
         pass
 
-    def view_bookings(self):
-        """Display user's bookings."""
-        pass
+    def view_bookings(self, user_id):
+        """Display bookings for the logged-in user."""
+        result = BookingService().get_user_bookings(user_id)
+
+        if not result["success"]:
+            print(result["error"])
+            return
+
+        if result["message"]:
+            print(result["message"])
+            return
+
+        for title, key in (
+            ("Upcoming bookings", "upcoming_bookings"),
+            ("Past bookings", "past_bookings"),
+        ):
+            print(title)
+            for booking in result[key]:
+                print(
+                    f'{booking["booking_reference"]} | '
+                    f'Flight: {booking["flight_id"]} | '
+                    f'Status: {booking["status"]}'
+                )
 
     def cancel_booking(self):
         """Display booking cancellation interface."""

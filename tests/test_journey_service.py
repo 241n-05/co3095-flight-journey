@@ -164,6 +164,25 @@ class TestJourneyService(unittest.TestCase):
         self.seed([booking(checked_in=True, passengers=[{"first_name": "A", "last_name": "B"}])], [flight()])
         self.assertFalse(self.service.boarding_pass("B1", "U1")["success"])
 
+    # #41
+    def test_status_and_compensation_boundary(self):
+        for minutes, flag in [(180, False), (181, True)]:
+            self.assertTrue(self.service.update_flight_status(self.admin, "F1", "Delayed", minutes, NOW)["success"])
+            result = self.service.flight_status("F1", NOW)
+            self.assertEqual(result["status"], "Delayed")
+            self.assertEqual(result["compensation_flag"], flag)
+        self.assertEqual(self.service.flight_status("F1", NOW + timedelta(days=20))["status"], "Departed")
+
+    def test_cancelled_flight_flags_only_affected_bookings(self):
+        self.seed([booking(), booking("B2", "F2"), booking("B3", status="Cancelled")],
+                  [flight(), flight("F2")])
+        result = self.service.update_flight_status(self.admin, "F1", "Cancelled", now=NOW)
+        self.assertEqual(result["flagged_bookings"], ["B1"])
+        self.assertEqual(self.service.flight_status("F1", NOW)["status"], "Cancelled")
+        self.assertTrue(self.saved()[0][0]["flight_cancelled"])
+        self.assertNotIn("flight_cancelled", self.saved()[0][1])
+        self.assertFalse(self.service.update_flight_status(self.customer, "F1", "Scheduled")["success"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,6 +87,16 @@ class FlightJourneyCLI:
             print(result["error"])
         return result
 
+    def flight_status(self, flight_id):
+        result = FlightService().flight_status(flight_id)
+        if result["success"]:
+            print(f'{flight_id}: {result["status"]} ({result["delay_minutes"]} minutes delay)')
+            if result["compensation_flag"]:
+                print("Flagged for compensation review.")
+        else:
+            print(result["error"])
+        return result
+
     def exit_application(self):
         """Exit application."""
         self.running = False

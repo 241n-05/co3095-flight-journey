@@ -281,3 +281,36 @@ class JourneyService:
                            "passenger": f"{passenger['first_name']} {passenger['last_name']}",
                            "gate": gate, "seat": seat, "boarding_group": group})
         return {"boarding_passes": passes}
+
+    # Sprint 2, issue #41
+    @result_method
+    def flight_status(self, flight_id, now=None):
+        flight = self._flight(self._read(self.flights_path), flight_id)
+        delay = flight.get("delay_minutes", 0)
+        return {"flight_id": flight_id, "status": self._status(flight, clock(now)),
+                "delay_minutes": delay, "compensation_flag": delay > 180}
+
+    @result_method
+    def update_flight_status(self, actor, flight_id, status, delay_minutes=0, now=None):
+        self._admin(actor)
+        if status not in {"Scheduled", "Delayed", "Cancelled", "Departed"}:
+            raise ValueError("Invalid flight status.")
+        if isinstance(delay_minutes, bool) or not isinstance(delay_minutes, int) or delay_minutes < 0:
+            raise ValueError("Delay must be a non-negative number of minutes.")
+        if status == "Delayed" and delay_minutes == 0:
+            raise ValueError("A delayed flight must specify a delay.")
+        if status == "Scheduled" and delay_minutes:
+            raise ValueError("Scheduled flights cannot have a recorded delay.")
+        bookings = self._read(self.bookings_path)
+        original = self._read(self.bookings_path)
+        flights = self._read(self.flights_path)
+        flight = self._flight(flights, flight_id)
+        flight.update(status=status, delay_minutes=delay_minutes)
+        flagged = []
+        for booking in bookings:
+            if booking.get("flight_id") == flight_id and booking["status"] != "Cancelled":
+                booking["flight_cancelled"] = status == "Cancelled"
+                if status == "Cancelled":
+                    flagged.append(booking["booking_reference"])
+        self._save(bookings, flights, original)
+        return {"flight": flight, "flagged_bookings": flagged, "compensation_flag": delay_minutes > 180}
